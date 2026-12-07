@@ -1,0 +1,22 @@
+/* Only for the web version: room for the iPhone notch and home bar, and printing. */
+body { font-family: -apple-system, 'SF Arabic', 'Segoe UI', sans-serif; }
+header { padding-top: calc(8px + env(safe-area-inset-top)); }
+nav, footer { padding-bottom: calc(8px + env(safe-area-inset-bottom)); }
+.lock { padding-top: env(safe-area-inset-top); }
+.toast { top: calc(70px + env(safe-area-inset-top)); }
+.report { display: none; }
+
+@media print {
+  body.printing { overflow: visible; background: #fff; color: #000; }
+  body.printing > :not(.report) { display: none !important; }
+  .report { display: block; direction: rtl; font-family: -apple-system, 'Segoe UI', sans-serif; }
+  .report h1 { background: #0B4F5C; color: #fff; padding: 16px; font-size: 22px; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .report p { font-size: 13px; margin: 4px 0; }
+  .report table { width: 100%; border-collapse: collapse; margin-top: 12px; font-size: 12px; text-align: center; }
+  .report th { background: #0B4F5C; color: #fff; padding: 7px 3px; }
+  .report td { padding: 7px 3px; border-bottom: 1px solid #ddd; }
+  .report th, .report tr { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .report tr.owed td { background: #FCE9E3; } .report tr.paid td { background: #E2F3E7; } .report tr.sum td { background: #FDE2B2; font-weight: 700; }
+  .report h2 { color: #0B4F5C; font-size: 17px; margin-top: 14px; }
+  .report small { display: block; color: #888; margin-top: 24px; text-align: center; }
+}

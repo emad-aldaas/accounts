@@ -1,6 +1,6 @@
 // Keeps the app working without internet. build-web.ps1 puts the build time in
 // VERSION, so phones pick up a new upload the next time they are online.
-const VERSION = '20261207173126';
+const VERSION = '20261207173621';
 const FILES = ['./', 'index.html', 'native.js', 'core.js', 'app.js', 'app.css', 'web.css', 'manifest.json', 'icon-180.png', 'icon-192.png', 'icon-512.png'];
 
 self.addEventListener('install', e => {

@@ -630,7 +630,7 @@ function printScreen() {
   const cards = {}, list = categories(), value = h('b.num.ruled'), total = h('div.split', { style: 'font-size:17px;margin-bottom:16px' }, 'قيمة الكروت', value);
   let at = Date.now();
   const show = () => { value.textContent = cash(sum(list, c => c.price * (cards[c.id] || 0))); };
-  const main = h('main', null, cardsInput(list, cards, null, show), total, field('تاريخ الطباعة', dateInput(at, v => { at = v; })));
+  const main = h('main', null, field('تاريخ الطباعة', dateInput(at, v => { at = v; })), cardsInput(list, cards, null, show), total);
   show();
   return () => [head('إضافة كروت مطبوعة'), main, h('footer', null, button('إضافة إلى المخزون', () => {
     if (!Object.keys(cards).some(k => cards[k] > 0)) return toast('اكتب عدد الصفحات أو الكروت');

@@ -274,7 +274,8 @@ function message(template, v) {
   if (v.balance < 0) text = text.split('المتبقي عليكم').join('المتبقي لكم');
   if (!v.details) text = text.split(': {التفاصيل}').join('').split('{التفاصيل}').join('');
   const values = { 'المبلغ': money(v.amount || 0), 'العملة': setting('currency'), 'الشبكة': setting('network'),
-    'التفاصيل': v.details, 'الرصيد': money(Math.abs(v.balance)), 'الاسم': v.name };
+    'التفاصيل': v.details, 'الرصيد': money(Math.abs(v.balance)), 'الاسم': v.name,
+    'التاريخ': isoDay(v.at || Date.now()) };
   return text.replace(/\{([^}]+)\}/g, (all, k) => k in values ? values[k] : all);
 }
 

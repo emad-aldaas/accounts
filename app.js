@@ -1,7 +1,7 @@
 'use strict';
 // Screens. Text from the user only ever enters the page as text nodes.
 
-const APP = 'إدارة الحسابات', VERSION = '2.1', SUPPORT = '778087799', SUPPORT_WA = '967778087799';
+const APP = 'إدارة الحسابات', VERSION = '2.2', SUPPORT = '778087799', SUPPORT_WA = '967778087799';
 
 const rights = () => h('p.muted.rights', null, 'جميع الحقوق محفوظة للمهندس عماد الدعاس', h('br'), 'ت/ ' + ltr(SUPPORT));
 
@@ -224,17 +224,25 @@ function dateInput(at, onchange) {
 
 /** The web version (iPhone) can only open the message ready to send, never send it itself. */
 const WEB = !!Native.web;
-const smsMode = () => setting('sms_mode') === 'off' ? 'off' : WEB ? 'manual' : setting('sms_mode');
+const smsMode = () => WEB || setting('sms_mode') === 'manual' ? 'manual' : 'auto';
+/** How clients get messages: sms, wa (WhatsApp), both, or off. */
+const channel = () => setting('channel') || (setting('sms_mode') === 'off' ? 'off' : 'sms');
+const hasSms = () => channel() === 'sms' || channel() === 'both';
+const hasWa = () => channel() === 'wa' || channel() === 'both';
+/** The ways that need the person to press send: WhatsApp always, SMS unless it goes by itself. */
+const handWays = () => (hasSms() && smsMode() === 'manual' ? ['sms'] : []).concat(hasWa() ? ['wa'] : []);
+const CHANNELS = { sms: 'رسالة نصية', wa: 'واتساب', both: 'رسالة نصية وواتساب' };
 const installable = () => Native.iPhone && !navigator.standalone;
 
-const STATUS = { sent: 'تم الإرسال', failed: 'فشل الإرسال', pending: 'لم يتأكد الإرسال', opened: 'فُتحت في تطبيق الرسائل' };
+const STATUS = { sent: 'تم الإرسال', failed: 'فشل الإرسال', pending: 'لم يتأكد الإرسال', opened: 'فُتحت في تطبيق الرسائل', whatsapp: 'فُتحت في واتساب' };
+const logMessage = (c, body, status, id) => {
+  attempt(() => save([['put', 'messages', { id: id || nextId('messages'), client_id: c.id, phone: c.phone, body: body, status: status, at: Date.now() }]]));
+  refresh();
+};
 
 async function sendSms(c, body, retry) {
   const id = retry ? retry.id : nextId('messages');
-  const record = status => {
-    attempt(() => save([['put', 'messages', { id: id, client_id: c.id, phone: c.phone, body: body, status: status, at: Date.now() }]]));
-    refresh();
-  };
+  const record = status => logMessage(c, body, status, id);
   if (smsMode() === 'manual') {
     const ok = Native.compose(c.phone, body);
     record(ok ? 'opened' : 'failed');
@@ -252,6 +260,39 @@ async function sendSms(c, body, retry) {
   return r === 'sent';
 }
 function whatsapp(phone, text) { if (!Native.whatsapp(phone, text)) toast('تعذر فتح واتساب'); }
+function sendWa(c, body) {
+  const ok = Native.whatsapp(waNumber(c.phone), body);
+  logMessage(c, body, ok ? 'whatsapp' : 'failed');
+  if (!ok) toast('تعذر فتح واتساب. تأكد أنه مثبت في الهاتف');
+  return ok;
+}
+const sendBy = (way, c, body) => way === 'wa' ? sendWa(c, body) : sendSms(c, body);
+
+/** Sends a client's message the way the settings say. Returns once nothing waits on the person. */
+async function notifyClient(c, body) {
+  if (channel() === 'off' || !c.phone) return;
+  if (hasSms() && smsMode() === 'auto') sendSms(c, body);
+  const ways = handWays();
+  if (ways.length === 1) return sendBy(ways[0], c, body);
+  if (ways.length) await sendBox(c, body, ways, null);
+}
+
+/** One button per way; each turns to "تم" once used, since sending leaves the app. */
+function sendBox(c, body, ways, step) {
+  return box(done => {
+    const btns = ways.map(w => {
+      const b = button(w === 'wa' ? 'واتساب' : 'رسالة نصية', () => {
+        sendBy(w, c, body);
+        b.disabled = true;
+        b.lastChild.textContent = 'تم: ' + (w === 'wa' ? 'واتساب' : 'رسالة نصية');
+      }, w === 'wa' ? 'paid' : '', w === 'wa' ? 'wa' : 'sms');
+      return b;
+    });
+    return [h('h3', null, (step ? step + ': ' : 'أرسل الرسالة إلى ') + c.name), h('div.msg', null, body),
+      h('div.btns', { style: 'margin-top:12px' }, btns),
+      h('div.btns', null, button(step ? 'التالي' : 'تم', () => done('next'), 'line'), step && button('إيقاف', () => done(), 'line'))];
+  });
+}
 
 async function remind(c) {
   const body = message('tpl_remind', c);
@@ -259,7 +300,7 @@ async function remind(c) {
     h('div.btns', null, button('رسالة نصية', () => done('sms'), '', 'sms'), button('واتساب', () => done('wa'), 'paid', 'wa')),
     button('إلغاء', () => done(), 'line')]);
   if (how === 'sms') sendSms(c, body);
-  if (how === 'wa') whatsapp(waNumber(c.phone), body);
+  if (how === 'wa') sendWa(c, body);
 }
 
 function pdf(o, name) { if (!Native.pdf(JSON.stringify(o), name)) toast('تعذر إنشاء ملف PDF'); }
@@ -430,7 +471,7 @@ function txnScreen(clientId, debit, old) {
   const free = {};
   list.forEach(x => { free[x.id] = available(x.id) + (cards[x.id] || 0); });
   const computed = () => sum(list, x => x.price * (cards[x.id] || 0));
-  let at = old ? old.at : Date.now(), notify = !old && !!c.phone && smsMode() !== 'off';
+  let at = old ? old.at : Date.now(), notify = !old && !!c.phone && channel() !== 'off';
   let typed = !!old && old.amount !== computed(); // A total typed by hand is not overwritten.
 
   const amount = numberInput(old ? old.amount : 0, () => { typed = !!amount.value; show(); }, 'xl');
@@ -443,7 +484,7 @@ function txnScreen(clientId, debit, old) {
     const n = parseNum(amount.value), list = items();
     const base = c.balance - (old ? (old.is_debit ? old.amount : -old.amount) : 0);
     return message(!debit ? 'tpl_credit' : list.length ? 'tpl_debit' : 'tpl_other',
-      { name: c.name, balance: base + (debit ? n : -n), amount: n, details: list.length ? itemsText(list) : details.value.trim() });
+      { name: c.name, balance: base + (debit ? n : -n), amount: n, at: at, details: list.length ? itemsText(list) : details.value.trim() });
   }
   function useAmount(n) { typed = false; amount.value = n ? money(n) : ''; show(); }
   function show() {
@@ -454,8 +495,8 @@ function txnScreen(clientId, debit, old) {
     if (!debit && !old && c.balance > 0 && n !== c.balance) add(fix, [button('كامل المبلغ ' + money(c.balance), () => useAmount(c.balance), 'line')]);
     if (fix.firstChild) fix.firstChild.style.marginBottom = '14px';
     preview.textContent = '';
-    add(preview, [card(toggle(notify, 'إرسال رسالة نصية للعميل', c.phone ? '' : 'لا يوجد رقم هاتف لهذا العميل',
-      () => { if (c.phone) { notify = !notify; show(); } })), notify && n > 0 && h('div.msg', null, body())]);
+    add(preview, [card(toggle(notify, 'إرسال رسالة للعميل', !c.phone ? 'لا يوجد رقم هاتف لهذا العميل' : channel() === 'off' ? 'الرسائل موقفة من المزيد' : CHANNELS[channel()],
+      () => { if (c.phone && channel() !== 'off') { notify = !notify; show(); } })), notify && n > 0 && h('div.msg', null, body())]);
     submit.textContent = notify ? 'حفظ وإرسال' : 'حفظ';
   }
   async function store() {
@@ -473,14 +514,15 @@ function txnScreen(clientId, debit, old) {
     }
     close();
     toast('تم الحفظ');
-    if (notify) sendSms(c, text);
+    if (notify) notifyClient(c, text);
   }
   show();
   const screen = [
     head(debit ? 'تنزيل كروت' : 'استلام مبلغ', c.name, null, debit ? 'owed' : 'paid'),
-    h('main', null, debit && cardsInput(list, cards, free, () => typed ? show() : useAmount(computed())),
+    h('main', null, field('تاريخ العملية', dateInput(at, v => { at = v; show(); })),
+      debit && cardsInput(list, cards, free, () => typed ? show() : useAmount(computed())),
       field(debit ? 'إجمالي المبلغ عليه' : 'المبلغ الواصل', amount), inWords, fix,
-      field('ملاحظات (اختياري)', details), field('التاريخ', dateInput(at, v => { at = v; })), preview),
+      field('ملاحظات (اختياري)', details), preview),
     h('footer', null, submit)
   ];
   return () => {
@@ -612,7 +654,7 @@ function messagesScreen() {
     })) : empty('sms', 'ستظهر هنا الرسائل المرسلة إلى العملاء.'))];
   }
   const owing = clients().filter(c => c.balance > 0).sort((a, b) => b.balance - a.balance);
-  const manual = smsMode() === 'manual', chosen = owing.filter(c => c.phone && !skipped[c.id]);
+  const manual = channel() === 'off', chosen = owing.filter(c => c.phone && !skipped[c.id]);
   return [head('الرسائل'), h('main', null, tabBar, owing.length ? card(owing.map(c => {
     const on = chosen.indexOf(c) >= 0;
     const el = row(manual ? 'shop' : h('span.tick' + (on ? '.on' : ''), null, icon('check')), c.name, c.phone ? ltr(c.phone) : 'لا يوجد رقم هاتف', () => {
@@ -628,16 +670,23 @@ function messagesScreen() {
 }
 
 async function remindAll(list) {
-  if (!await confirmBox('إرسال التذكير إلى ' + list.length + ' من العملاء؟', 'مثال على الرسالة:\n\n' + message('tpl_remind', list[0]), 'إرسال')) return;
-  let ok = 0;
-  for (let i = 0; i < list.length; i++) {
-    sending = i + 1;
+  if (!await confirmBox('إرسال التذكير إلى ' + list.length + ' من العملاء؟', 'عن طريق: ' + CHANNELS[channel()] + '\n\nمثال على الرسالة:\n\n' + message('tpl_remind', list[0]), 'إرسال')) return;
+  if (hasSms() && smsMode() === 'auto') {
+    let ok = 0;
+    for (let i = 0; i < list.length; i++) {
+      sending = i + 1;
+      refresh();
+      if (await sendSms(list[i], message('tpl_remind', list[i]))) ok++;
+    }
+    sending = 0;
     refresh();
-    if (await sendSms(list[i], message('tpl_remind', list[i]))) ok++;
+    toast('أُرسلت الرسائل النصية إلى ' + ok + ' من ' + list.length);
   }
-  sending = 0;
-  refresh();
-  toast('أُرسل التذكير إلى ' + ok + ' من ' + list.length);
+  // WhatsApp, and SMS on iPhone, need a press each: one client at a time.
+  const ways = handWays();
+  for (let i = 0; ways.length && i < list.length; i++) {
+    if (!await sendBox(list[i], message('tpl_remind', list[i]), ways, (i + 1) + ' من ' + list.length)) break;
+  }
 }
 
 // ---- more ----
@@ -759,11 +808,15 @@ function moreScreen() {
       h('h2', null, 'الشبكة والمظهر'),
       card(text('network', 'اسم الشبكة', 'tag'), text('currency', 'العملة', 'cash'), text('country', 'مفتاح الدولة لواتساب', 'phone'),
         toggle(setting('theme') === 'dark', 'المظهر الداكن', '', switchTheme)),
-      h('h2', null, 'الرسائل النصية'),
-      card(WEB ? [h('div.row', null, h('span.muted', null, 'تفتح الرسالة جاهزة في تطبيق الرسائل، وتضغط أنت «إرسال».')),
-          h('div', { style: 'padding:0 12px' }, tabs({ manual: 'تشغيل', off: 'إيقاف' }, smsMode(), k => { if (attempt(() => setSettings({ sms_mode: k }))) draw(); }))]
-        : [h('div.row', null, h('span.muted', null, 'تلقائي: تُرسل عند الحفظ. يدوي: يفتح تطبيق الرسائل والنص جاهز.')),
-          choose('sms_mode', { auto: 'تلقائي', manual: 'يدوي', off: 'إيقاف' }), choose('sim', { 0: 'الافتراضية', 1: 'شريحة 1', 2: 'شريحة 2' })],
+      h('h2', null, 'رسائل العملاء'),
+      card(h('div.row', null, h('b', null, 'طريقة الإرسال')),
+        h('div', { style: 'padding:0 12px' }, tabs({ sms: 'نصية', wa: 'واتساب', both: 'الاثنين', off: 'إيقاف' }, channel(),
+          k => { if (attempt(() => setSettings({ channel: k }))) draw(); })),
+        h('div.row', null, h('span.muted', null, channel() === 'off' ? 'لن تُرسل رسائل للعملاء.' :
+          (hasSms() ? (WEB ? 'الرسالة النصية تفتح جاهزة وتضغط «إرسال». ' : smsMode() === 'auto' ? 'الرسالة النصية تُرسل تلقائياً. ' : 'الرسالة النصية تفتح جاهزة وتضغط «إرسال». ') : '') +
+          (hasWa() ? 'واتساب يفتح محادثة المحل والرسالة جاهزة، وتضغط «إرسال».' : ''))),
+        hasSms() && !WEB && [h('div.row', null, h('b', null, 'الرسالة النصية')),
+          choose('sms_mode', { auto: 'تلقائي', manual: 'يدوي' }), choose('sim', { 0: 'الشريحة الافتراضية', 1: 'شريحة 1', 2: 'شريحة 2' })],
         text('tpl_debit', 'رسالة تنزيل الكروت', 'text'), text('tpl_credit', 'رسالة استلام المبلغ', 'text'),
         text('tpl_remind', 'رسالة تذكير السداد', 'text'), text('tpl_other', 'رسالة مبلغ بدون كروت', 'text')),
       rights())

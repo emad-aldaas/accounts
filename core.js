@@ -12,6 +12,7 @@ const DEFAULTS = {
   tpl_debit: 'عليكم مبلغ {المبلغ} {العملة} مقابل كروت من شبكة {الشبكة}: {التفاصيل}. إجمالي المتبقي عليكم: {الرصيد} {العملة}',
   tpl_other: 'تم تقييد مبلغ {المبلغ} {العملة} على حسابكم لدى شبكة {الشبكة}: {التفاصيل}. إجمالي المتبقي عليكم: {الرصيد} {العملة}',
   tpl_credit: 'تم خصم مبلغ {المبلغ} {العملة} من حسابكم لدى شبكة {الشبكة}. المبلغ المتبقي عليكم: {الرصيد} {العملة}',
+  tpl_return: 'تم إرجاع {التفاصيل} إلى شبكة {الشبكة}، وخُصم مبلغ {المبلغ} {العملة} من حسابكم. المبلغ المتبقي عليكم: {الرصيد} {العملة}',
   tpl_remind: 'الأخ/ {الاسم}، نرجو سداد المبلغ الذي عليكم لشبكة {الشبكة} وقدره {الرصيد} {العملة} قبل نهاية الشهر. وشكراً لكم'
 };
 
@@ -117,19 +118,30 @@ function available(categoryId) {
     sum(D.txn_items, i => i.category_id === categoryId ? i.cards : 0);
 }
 
-/** Cards printed and handed to shops during a month, per category id. */
+/**
+ * Returned cards are stored as negative cards on a credit transaction, so stock
+ * and every sum below take them back without special cases.
+ */
+const returnIds = () => {
+  const ids = {};
+  D.txn_items.forEach(i => { if (i.cards < 0) ids[i.txn_id] = true; });
+  return ids;
+};
+const isReturn = t => !t.is_debit && D.txn_items.some(i => i.txn_id === t.id);
+
+/** Cards printed, handed to shops, and handed back during a month, per category id. */
 function monthCards(month) {
   const [from, to] = monthRange(month), out = {}, inside = {};
-  D.categories.forEach(c => { out[c.id] = { printed: 0, given: 0 }; });
+  D.categories.forEach(c => { out[c.id] = { printed: 0, given: 0, returned: 0 }; });
   D.prints.forEach(p => { if (p.at >= from && p.at < to) out[p.category_id].printed += p.cards; });
   D.txns.forEach(t => { if (t.at >= from && t.at < to) inside[t.id] = true; });
-  D.txn_items.forEach(i => { if (inside[i.txn_id]) out[i.category_id].given += i.cards; });
+  D.txn_items.forEach(i => { if (inside[i.txn_id]) out[i.category_id][i.cards > 0 ? 'given' : 'returned'] += Math.abs(i.cards); });
   return out;
 }
 
 /**
- * Cards sold (handed to shops) in a month with the money actually charged for
- * them, per category id. A total typed by hand is shared out by card price.
+ * Cards sold (handed to shops, less returns) in a month with the money actually
+ * charged for them, per category id. A total typed by hand is shared out by card price.
  */
 function monthSales(month) {
   const [from, to] = monthRange(month), out = {}, price = {}, items = {};
@@ -137,13 +149,13 @@ function monthSales(month) {
   D.txn_items.forEach(i => { (items[i.txn_id] = items[i.txn_id] || []).push(i); });
   D.txns.forEach(t => {
     if (t.at < from || t.at >= to || !items[t.id]) return;
-    const full = sum(items[t.id], i => i.cards * price[i.category_id]);
+    const full = sum(items[t.id], i => Math.abs(i.cards) * price[i.category_id]), sign = t.is_debit ? 1 : -1;
     let left = t.amount;
     items[t.id].forEach((i, n) => {
-      const share = n === items[t.id].length - 1 ? left : Math.round(t.amount * i.cards * price[i.category_id] / full);
+      const share = n === items[t.id].length - 1 ? left : Math.round(t.amount * Math.abs(i.cards) * price[i.category_id] / full);
       left -= share;
       out[i.category_id].cards += i.cards;
-      out[i.category_id].amount += share;
+      out[i.category_id].amount += sign * share;
     });
   });
   return out;
@@ -154,22 +166,24 @@ function monthPrints(month) {
   return D.prints.filter(p => p.at >= from && p.at < to).sort((a, b) => b.at - a.at || b.id - a.id);
 }
 
-/** Value of all printed cards, then what shops took, paid, and still owe. */
+const kind = (x, back) => x.is_debit ? 'given' : back[x.id] ? 'returned' : 'received';
+
+/** Value of all printed cards, then what shops took, paid, handed back, and still owe. */
 function totals() {
-  const price = {}, active = {};
+  const price = {}, active = {}, back = returnIds();
   D.categories.forEach(c => { price[c.id] = c.price; });
   D.clients.forEach(c => { active[c.id] = c.active; });
-  const t = { printed: sum(D.prints, p => p.cards * price[p.category_id]), given: 0, received: 0 };
+  const t = { printed: sum(D.prints, p => p.cards * price[p.category_id]), given: 0, received: 0, returned: 0 };
   D.txns.forEach(x => {
-    if (active[x.client_id]) t[x.is_debit ? 'given' : 'received'] += x.amount;
+    if (active[x.client_id]) t[kind(x, back)] += x.amount;
   });
-  t.left = t.given - t.received;
+  t.left = t.given - t.received - t.returned;
   return t;
 }
 
 function monthMoney(month) {
-  const [from, to] = monthRange(month), t = { given: 0, received: 0 };
-  D.txns.forEach(x => { if (x.at >= from && x.at < to) t[x.is_debit ? 'given' : 'received'] += x.amount; });
+  const [from, to] = monthRange(month), t = { given: 0, received: 0, returned: 0 }, back = returnIds();
+  D.txns.forEach(x => { if (x.at >= from && x.at < to) t[kind(x, back)] += x.amount; });
   return t;
 }
 
@@ -223,11 +237,20 @@ function itemsOf(txnId) {
     .map(i => ({ category_id: i.category_id, cards: i.cards, value: byId('categories', i.category_id).value }))
     .sort((a, b) => a.value - b.value);
 }
-const itemsText = items => items.map(i => i.cards + ' كرت أبو ' + i.value).join('، ');
+const itemsText = items => items.map(i => Math.abs(i.cards) + ' كرت أبو ' + i.value).join('، ');
+
+/** Cards of each category the client still holds: taken, less handed back. */
+function held(clientId) {
+  const out = {}, mine = {};
+  D.txns.forEach(t => { if (t.client_id === clientId) mine[t.id] = true; });
+  D.txn_items.forEach(i => { if (mine[i.txn_id]) out[i.category_id] = (out[i.category_id] || 0) + i.cards; });
+  return out;
+}
 
 function txnText(t) {
   const items = itemsOf(t.id);
-  return [itemsText(items), t.details].filter(Boolean).join('، ') || (t.is_debit ? 'مبلغ عليه' : 'واصل');
+  const cards = items.length ? (t.is_debit ? '' : 'مرتجع: ') + itemsText(items) : '';
+  return [cards, t.details].filter(Boolean).join('، ') || (t.is_debit ? 'مبلغ عليه' : 'واصل');
 }
 
 /** Newest first, each with the balance right after it. */
@@ -253,13 +276,13 @@ function hideRow(table, id) {
   save([['put', table, Object.assign({}, byId(table, id), { active: 0 })]]);
 }
 
-/** cards: category id -> number of cards. Stock follows by itself. */
+/** cards: category id -> number of cards. On a credit they are cards handed back. Stock follows by itself. */
 function saveTxn(t, cards) {
   const row = { id: t.id || nextId('txns'), client_id: t.client_id, is_debit: t.is_debit ? 1 : 0,
     amount: t.amount, details: t.details, at: t.at };
   save([['put', 'txns', row], ['del', 'txn_items', 'txn_id', row.id]].concat(
     Object.keys(cards || {}).filter(k => cards[k] > 0)
-      .map(k => ['put', 'txn_items', { txn_id: row.id, category_id: +k, cards: cards[k] }])));
+      .map(k => ['put', 'txn_items', { txn_id: row.id, category_id: +k, cards: t.is_debit ? cards[k] : -cards[k] }])));
   return row.id;
 }
 function deleteTxn(id) {

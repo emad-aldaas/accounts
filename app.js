@@ -1,7 +1,7 @@
 'use strict';
 // Screens. Text from the user only ever enters the page as text nodes.
 
-const APP = 'إدارة الحسابات', VERSION = '2.2', SUPPORT = '778087799', SUPPORT_WA = '967778087799';
+const APP = 'إدارة الحسابات', VERSION = '2.3', SUPPORT = '778087799', SUPPORT_WA = '967778087799';
 
 const rights = () => h('p.muted.rights', null, 'جميع الحقوق محفوظة للمهندس عماد الدعاس', h('br'), 'ت/ ' + ltr(SUPPORT));
 
@@ -192,7 +192,7 @@ const toggle = (on, title, sub, onclick) => h('button.row', { onclick: onclick, 
   h('div.grow', null, h('b', null, title), sub && h('span.muted', null, sub)), h('span.sw' + (on ? '.on' : '')));
 
 /** Sheets and loose cards per category. free: cards in stock by category, when it matters. */
-function cardsInput(list, cards, free, onchange) {
+function cardsInput(list, cards, free, onchange, word) {
   return h('div.cards', null, h('span'), h('span.h', null, 'صفحات'), h('span.h', null, 'كروت'), list.map(c => {
     const had = cards[c.id] || 0, info = h('small');
     const s = numberInput(Math.floor(had / c.per_sheet), update), l = numberInput(had % c.per_sheet, update);
@@ -200,8 +200,8 @@ function cardsInput(list, cards, free, onchange) {
     l.setAttribute('aria-label', label(c) + ' كروت');
     function show() {
       const n = cards[c.id] || 0;
-      info.textContent = [n ? money(n) + ' كرت' : '', free ? 'المتوفر ' + money(free[c.id]) : ''].filter(Boolean).join('، ');
-      info.className = free && n > free[c.id] ? 'owed-t' : '';
+      info.textContent = [n ? money(n) + ' كرت' : '', free ? (word || 'المتوفر') + ' ' + money(free[c.id] || 0) : ''].filter(Boolean).join('، ');
+      info.className = free && n > (free[c.id] || 0) ? 'owed-t' : '';
     }
     function update() {
       cards[c.id] = parseNum(s.value) * c.per_sheet + parseNum(l.value);
@@ -445,7 +445,8 @@ const clientScreen = id => () => {
           h('td', null, h('b', null, money(Math.abs(t.balance))), h('small', null, side(t.balance))))))))
         : empty('cards', 'لا توجد عمليات. ابدأ بتنزيل كروت للمحل.')),
     h('footer.btns', null, button('تنزيل كروت', () => open(txnScreen(id, true), true), 'owed', 'cards'),
-      button('استلام مبلغ', () => open(txnScreen(id, false), true), 'paid', 'cash'))
+      button('استلام مبلغ', () => open(txnScreen(id, false), true), 'paid', 'cash'),
+      button('مرتجع', () => open(txnScreen(id, false, null, true), true), 'line', 'redo'))
   ];
 };
 
@@ -456,20 +457,23 @@ async function txnMenu(c, t) {
   if (what === 'edit') open(txnScreen(c.id, !!t.is_debit, t), true);
   if (what !== 'del') return;
   const after = c.balance - (t.is_debit ? t.amount : -t.amount);
-  if (await confirmTwice('حذف العملية؟', itemsOf(t.id).length ? 'ستعود الكروت إلى المخزون: ' + itemsText(itemsOf(t.id)) + '.' : 'سيُحذف مبلغ ' + cash(t.amount) + ' من حساب ' + c.name + '.',
+  const items = itemsOf(t.id);
+  if (await confirmTwice('حذف العملية؟', items.length ? (t.is_debit ? 'ستعود الكروت إلى المخزون: ' : 'ستخرج الكروت المرتجعة من المخزون مرة أخرى: ') + itemsText(items) + '.' : 'سيُحذف مبلغ ' + cash(t.amount) + ' من حساب ' + c.name + '.',
     'سيتغير حساب ' + c.name + ' من ' + money(Math.abs(c.balance)) + ' ' + side(c.balance) + ' إلى ' + money(Math.abs(after)) + ' ' + side(after) + '، ولا يمكن التراجع.') &&
     attempt(() => deleteTxn(t.id))) { draw(); toast('تم حذف العملية'); }
 }
 
 // ---- new or edited transaction ----
 
-function txnScreen(clientId, debit, old) {
-  const c = client(clientId), cards = {};
-  if (old) itemsOf(old.id).forEach(i => { cards[i.category_id] = i.cards; });
+/** debit: cards handed over; otherwise money received, or cards handed back when back is set. */
+function txnScreen(clientId, debit, old, back) {
+  const c = client(clientId), cards = {}, ret = !debit && (!!back || !!(old && itemsOf(old.id).length));
+  if (old) itemsOf(old.id).forEach(i => { cards[i.category_id] = Math.abs(i.cards); });
+  const title = debit ? 'تنزيل كروت' : ret ? 'مرتجع كروت' : 'استلام مبلغ', tone = debit ? 'owed' : ret ? '' : 'paid';
   const list = D.categories.filter(x => x.active || cards[x.id]).sort((a, b) => a.value - b.value);
   // This transaction's own cards are free to be handed over again.
-  const free = {};
-  list.forEach(x => { free[x.id] = available(x.id) + (cards[x.id] || 0); });
+  const free = {}, holds = held(clientId);
+  list.forEach(x => { free[x.id] = ret ? (holds[x.id] || 0) + (cards[x.id] || 0) : available(x.id) + (cards[x.id] || 0); });
   const computed = () => sum(list, x => x.price * (cards[x.id] || 0));
   let at = old ? old.at : Date.now(), notify = !old && !!c.phone && channel() !== 'off';
   let typed = !!old && old.amount !== computed(); // A total typed by hand is not overwritten.
@@ -483,7 +487,7 @@ function txnScreen(clientId, debit, old) {
   function body() {
     const n = parseNum(amount.value), list = items();
     const base = c.balance - (old ? (old.is_debit ? old.amount : -old.amount) : 0);
-    return message(!debit ? 'tpl_credit' : list.length ? 'tpl_debit' : 'tpl_other',
+    return message(ret ? 'tpl_return' : !debit ? 'tpl_credit' : list.length ? 'tpl_debit' : 'tpl_other',
       { name: c.name, balance: base + (debit ? n : -n), amount: n, at: at, details: list.length ? itemsText(list) : details.value.trim() });
   }
   function useAmount(n) { typed = false; amount.value = n ? money(n) : ''; show(); }
@@ -492,7 +496,7 @@ function txnScreen(clientId, debit, old) {
     inWords.textContent = n ? words(n) + ' ' + setting('currency') : '';
     fix.textContent = '';
     if (typed && sumNow && sumNow !== n) add(fix, [button('استخدم المبلغ المحسوب ' + money(sumNow), () => useAmount(sumNow), 'line')]);
-    if (!debit && !old && c.balance > 0 && n !== c.balance) add(fix, [button('كامل المبلغ ' + money(c.balance), () => useAmount(c.balance), 'line')]);
+    if (!debit && !ret && !old && c.balance > 0 && n !== c.balance) add(fix, [button('كامل المبلغ ' + money(c.balance), () => useAmount(c.balance), 'line')]);
     if (fix.firstChild) fix.firstChild.style.marginBottom = '14px';
     preview.textContent = '';
     add(preview, [card(toggle(notify, 'إرسال رسالة للعميل', !c.phone ? 'لا يوجد رقم هاتف لهذا العميل' : channel() === 'off' ? 'الرسائل موقفة من المزيد' : CHANNELS[channel()],
@@ -501,14 +505,16 @@ function txnScreen(clientId, debit, old) {
   }
   async function store() {
     const n = parseNum(amount.value);
+    if (ret && !items().length) return toast('اكتب الكروت المرتجعة');
     if (!n) return toast('اكتب المبلغ');
     const over = items().filter(i => i.cards > free[i.id]);
-    if (over.length && !await confirmBox('الكمية أكبر من المخزون', over.map(i => 'أبو ' + i.value + ': المتوفر ' + money(free[i.id])).join('\n') +
-      '\n\nإذا حفظت سيصبح المخزون ناقصاً حتى تسجل الطباعة.', 'حفظ على أي حال', 'owed')) return;
+    if (over.length && !await confirmBox(ret ? 'أكثر مما أخذه المحل' : 'الكمية أكبر من المخزون',
+      over.map(i => 'أبو ' + i.value + (ret ? ': عنده ' : ': المتوفر ') + money(free[i.id])).join('\n') +
+      (ret ? '\n\nتأكد من العدد قبل الحفظ.' : '\n\nإذا حفظت سيصبح المخزون ناقصاً حتى تسجل الطباعة.'), 'حفظ على أي حال', 'owed')) return;
     const text = body();
     if (submit.disabled) return;
     submit.disabled = true;
-    if (!attempt(() => saveTxn({ id: old && old.id, client_id: c.id, is_debit: debit, amount: n, details: details.value.trim(), at: at }, debit ? cards : {}))) {
+    if (!attempt(() => saveTxn({ id: old && old.id, client_id: c.id, is_debit: debit, amount: n, details: details.value.trim(), at: at }, debit || ret ? cards : {}))) {
       submit.disabled = false;
       return;
     }
@@ -518,16 +524,16 @@ function txnScreen(clientId, debit, old) {
   }
   show();
   const screen = [
-    head(debit ? 'تنزيل كروت' : 'استلام مبلغ', c.name, null, debit ? 'owed' : 'paid'),
+    head(title, c.name, null, tone),
     h('main', null, field('تاريخ العملية', dateInput(at, v => { at = v; show(); })),
-      debit && cardsInput(list, cards, free, () => typed ? show() : useAmount(computed())),
-      field(debit ? 'إجمالي المبلغ عليه' : 'المبلغ الواصل', amount), inWords, fix,
+      (debit || ret) && cardsInput(list, cards, free, () => typed ? show() : useAmount(computed()), ret ? 'عنده' : ''),
+      field(debit ? 'إجمالي المبلغ عليه' : ret ? 'المبلغ المخصوم من حسابه' : 'المبلغ الواصل', amount), inWords, fix,
       field('ملاحظات (اختياري)', details), preview),
     h('footer', null, submit)
   ];
   return () => {
     // The back arrow depends on the stack, which has this screen on it only now.
-    screen[0] = head(debit ? 'تنزيل كروت' : 'استلام مبلغ', c.name, null, debit ? 'owed' : 'paid');
+    screen[0] = head(title, c.name, null, tone);
     return screen;
   };
 }
@@ -550,6 +556,7 @@ function stockScreen() {
         row(null, 'إجمالي الكروت المطبوعة', '', null, end(money(t.printed))),
         row(null, 'المبلغ الذي على المحلات', '', null, end(money(t.given), '', 'owed-t')),
         row(null, 'المبلغ المستلم', '', null, end(money(t.received), '', 'paid-t')),
+        t.returned > 0 && row(null, 'قيمة الكروت المرتجعة', '', null, end(money(t.returned), '', 'paid-t')),
         add2(row(null, 'المتبقي على المحلات', '', null, end(money(t.left), '', 'owed-t')), 'total')),
       h('h2', null, 'المتوفر الآن'),
       card(list.map(c => {
@@ -559,7 +566,7 @@ function stockScreen() {
       })),
       h('div.month', null, iconButton('prev', 'الشهر السابق', () => move(-1)), monthName(month),
         iconButton('next', 'الشهر التالي', () => move(1))),
-      card(list.map(c => row(den(c), 'طُبع ' + sheets(m[c.id].printed, c.per_sheet), 'نزل للمحلات ' + sheets(m[c.id].given, c.per_sheet))),
+      card(list.map(c => row(den(c), 'طُبع ' + sheets(m[c.id].printed, c.per_sheet), 'نزل للمحلات ' + sheets(m[c.id].given, c.per_sheet) + (m[c.id].returned ? '، رجع ' + sheets(m[c.id].returned, c.per_sheet) : ''))),
         row('cash', 'نزل بمبلغ ' + money(mm.given), 'استلمت ' + money(mm.received))),
       h('h2', null, 'سجل الطباعة'),
       prints.length ? card(prints.map(p => {
@@ -602,7 +609,8 @@ function report(kind, m) {
   if (kind === 'sold') return single('الكروت المباعة في ' + monthName(m), ['الصفحات', 'عدد الكروت', 'المبلغ'], x => x.sold, x => x.amount, 'إجمالي المبيعات: ');
   if (kind === 'stock') return single('الكروت المتبقية في المخزون', ['الصفحات', 'عدد الكروت', 'القيمة'], x => x.left, value, 'قيمة الكروت المتبقية: ');
   return make('تقرير المخزون والمبيعات، ' + monthName(m),
-    ['المستلم من المحلات في الشهر: ' + cash(monthMoney(m).received), 'المتبقي على المحلات الآن: ' + cash(totals().left)],
+    ['المستلم من المحلات في الشهر: ' + cash(monthMoney(m).received)].concat(monthMoney(m).returned ? ['قيمة المرتجع في الشهر: ' + cash(monthMoney(m).returned)] : [],
+      ['المتبقي على المحلات الآن: ' + cash(totals().left), 'المباع = ما نزل للمحلات بعد خصم المرتجع']),
     ['الفئة', 'طُبع', 'بيع', 'مبلغ المبيعات', 'المتبقي الآن', 'قيمة المتبقي'], [78, 80, 80, 100, 85, 100],
     x => [label(x.c), money(x.printed), money(x.sold), money(x.amount), money(x.left), money(value(x))],
     ['الإجمالي', total(x => x.printed), total(x => x.sold), total(x => x.amount), total(x => x.left), total(value)],
@@ -818,7 +826,7 @@ function moreScreen() {
         hasSms() && !WEB && [h('div.row', null, h('b', null, 'الرسالة النصية')),
           choose('sms_mode', { auto: 'تلقائي', manual: 'يدوي' }), choose('sim', { 0: 'الشريحة الافتراضية', 1: 'شريحة 1', 2: 'شريحة 2' })],
         text('tpl_debit', 'رسالة تنزيل الكروت', 'text'), text('tpl_credit', 'رسالة استلام المبلغ', 'text'),
-        text('tpl_remind', 'رسالة تذكير السداد', 'text'), text('tpl_other', 'رسالة مبلغ بدون كروت', 'text')),
+        text('tpl_remind', 'رسالة تذكير السداد', 'text'), text('tpl_other', 'رسالة مبلغ بدون كروت', 'text'), text('tpl_return', 'رسالة المرتجع', 'text')),
       rights())
   ];
 }
